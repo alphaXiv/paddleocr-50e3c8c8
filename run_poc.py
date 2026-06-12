@@ -93,10 +93,27 @@ def content_flags(md):
 def main():
     device_diagnostics()
 
+    # Pre-fetch demo_paper and synthesize a 180°-rotated copy so the v1.6
+    # doc-preprocessor (orientation classify) branch is exercised and we can
+    # check whether the pipeline auto-corrects orientation: the rotated row's
+    # md-chars/heading/formula flags in EVAL.md should match the upright
+    # demo_paper if the claim holds.
+    p = fetch("demo_paper", IMAGES["demo_paper"])
+    if p is not None:
+        from PIL import Image
+        rot_path = os.path.join(IMG_DIR, "demo_paper_rot180.png")
+        Image.open(p).rotate(180).save(rot_path)
+        IMAGES["demo_paper_rot180"] = rot_path
+
     from paddleocr import PaddleOCRVL
     print("\nConstructing PaddleOCR-VL v1.6 pipeline on gpu...", flush=True)
     t0 = time.time()
-    pipeline = PaddleOCRVL(pipeline_version="v1.6", device="gpu:0")
+    pipeline = PaddleOCRVL(
+        pipeline_version="v1.6",
+        device="gpu:0",
+        use_doc_orientation_classify=True,
+        use_doc_unwarping=True,
+    )
     print(f"Pipeline ready in {time.time()-t0:.1f}s", flush=True)
 
     summary = []
