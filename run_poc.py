@@ -23,8 +23,30 @@ IMG_DIR = os.path.join(ROOT, "demo_images")
 os.makedirs(ART, exist_ok=True)
 os.makedirs(IMG_DIR, exist_ok=True)
 
+# Each entry exercises a different facet of the paper's claims so the EVAL
+# table breaks markdown_chars/blocks down per content type instead of a single
+# generic page. URLs are taken from the paddle-model-ecology demo bucket
+# referenced throughout the official PaddleOCR docs (see e.g.
+# docs/version3.x/module_usage/formula_recognition.md,
+# table_structure_recognition.md, and
+# algorithm/PP-OCRv5/PP-OCRv5_multi_languages.md).
 IMAGES = {
-    "demo_page": "https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/paddleocr_vl_demo.png",
+    "mixed_layout": {
+        "url": "https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/paddleocr_vl_demo.png",
+        "content_type": "mixed layout (original demo)",
+    },
+    "formula_page": {
+        "url": "https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/general_formula_rec_001.png",
+        "content_type": "LaTeX formulas",
+    },
+    "table_page": {
+        "url": "https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/table_recognition.jpg",
+        "content_type": "complex table",
+    },
+    "multilingual_page": {
+        "url": "https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/general_ocr_french01.png",
+        "content_type": "non-English (French)",
+    },
 }
 
 PER_IMAGE_TIMEOUT = 900  # seconds; guard against a silent hang
@@ -83,9 +105,12 @@ def main():
     print(f"Pipeline ready in {time.time()-t0:.1f}s", flush=True)
 
     summary = []
-    for name, url in IMAGES.items():
+    for name, spec in IMAGES.items():
+        url = spec["url"]
+        content_type = spec["content_type"]
         img = fetch(name, url)
-        print(f"\n=== Predicting on {name} ({img}) ===", flush=True)
+        print(f"\n=== Predicting on {name} [{content_type}] ({img}) ===",
+              flush=True)
         signal.signal(signal.SIGALRM, _alarm)
         signal.alarm(PER_IMAGE_TIMEOUT)
         t0 = time.time()
@@ -93,7 +118,8 @@ def main():
             outputs = list(pipeline.predict(img))
         except Timeout:
             print(f"!! TIMEOUT after {PER_IMAGE_TIMEOUT}s on {name}", flush=True)
-            summary.append({"image": name, "seconds": PER_IMAGE_TIMEOUT,
+            summary.append({"image": name, "content_type": content_type,
+                            "seconds": PER_IMAGE_TIMEOUT,
                             "blocks": -1, "markdown_chars": 0})
             continue
         finally:
@@ -121,7 +147,8 @@ def main():
                 print(f"\n----- {stem} parsed markdown (first 2000 chars) -----",
                       flush=True)
                 print(str(md)[:2000], flush=True)
-        summary.append({"image": name, "seconds": round(dt, 1),
+        summary.append({"image": name, "content_type": content_type,
+                        "seconds": round(dt, 1),
                         "blocks": len(outputs), "markdown_chars": md_chars})
 
     files = sorted(os.listdir(ART))
@@ -134,12 +161,13 @@ def main():
     with open(eval_path, "w") as f:
         f.write("# PaddleOCR-VL-1.6 minimal repro — EVAL\n\n")
         f.write("Full v1.6 pipeline (PP-DocLayoutV3 + 0.9B VLM) on document "
-                "images.\n\n")
-        f.write("| image | seconds | blocks | markdown chars |\n")
-        f.write("|---|---|---|---|\n")
+                "images covering distinct content types (mixed layout, LaTeX "
+                "formulas, complex table, non-English page).\n\n")
+        f.write("| image | content type | seconds | blocks | markdown chars |\n")
+        f.write("|---|---|---|---|---|\n")
         for s in summary:
-            f.write(f"| {s['image']} | {s['seconds']} | {s['blocks']} | "
-                    f"{s['markdown_chars']} |\n")
+            f.write(f"| {s['image']} | {s['content_type']} | {s['seconds']} "
+                    f"| {s['blocks']} | {s['markdown_chars']} |\n")
         f.write("\nArtifacts: " + ", ".join(files) + "\n")
     print(f"\nWrote {eval_path}", flush=True)
     print("DONE", flush=True)
