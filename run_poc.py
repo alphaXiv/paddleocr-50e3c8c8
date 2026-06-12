@@ -18,6 +18,7 @@ fetch, and a hard per-image wall-clock guard so the run can never hang silently.
 import os
 import re
 import sys
+import glob
 import time
 import signal
 import urllib.request
@@ -114,7 +115,8 @@ def main():
             print(f"!! TIMEOUT after {PER_IMAGE_TIMEOUT}s on {name}", flush=True)
             summary.append({"image": name, "seconds": PER_IMAGE_TIMEOUT,
                             "blocks": -1, "chars": 0, "table": False,
-                            "formula": False, "heading": False})
+                            "formula": False, "heading": False,
+                            "layout_img": "-"})
             continue
         finally:
             signal.alarm(0)
@@ -133,6 +135,10 @@ def main():
                 res.save_to_json(save_path=ART)
             except Exception as e:
                 print(f"  save_to_json failed: {e}", flush=True)
+            try:
+                res.save_to_img(save_path=ART)
+            except Exception as e:
+                print(f"  save_to_img failed: {e}", flush=True)
             md = getattr(res, "markdown", None)
             if isinstance(md, dict):
                 md = md.get("markdown_texts") or md.get("text") or str(md)
@@ -144,9 +150,16 @@ def main():
         has_t, has_f, has_h = content_flags(md_all)
         print(f"\n[{name}] content flags: table={has_t} formula={has_f} "
               f"heading={has_h}", flush=True)
+        layout_jpgs = sorted(
+            os.path.relpath(p, ART)
+            for p in glob.glob(os.path.join(ART, "**", "*layout*.jpg"),
+                               recursive=True)
+            if name in os.path.basename(p) or name in os.path.basename(os.path.dirname(p))
+        )
         summary.append({"image": name, "seconds": round(dt, 1),
                         "blocks": len(outputs), "chars": len(md_all),
-                        "table": has_t, "formula": has_f, "heading": has_h})
+                        "table": has_t, "formula": has_f, "heading": has_h,
+                        "layout_img": ", ".join(layout_jpgs) or "-"})
 
     files = sorted(os.listdir(ART))
     print("\n=== Artifacts produced ===", flush=True)
@@ -160,12 +173,12 @@ def main():
         f.write("# PaddleOCR-VL-1.6 minimal repro — EVAL\n\n")
         f.write("Full v1.6 pipeline (PP-DocLayoutV3 + compact 0.9B VLM) on "
                 "document images, run on a single A40 GPU.\n\n")
-        f.write("| image | seconds | blocks | md chars | table | formula | heading |\n")
-        f.write("|---|---|---|---|---|---|---|\n")
+        f.write("| image | seconds | blocks | md chars | table | formula | heading | layout img |\n")
+        f.write("|---|---|---|---|---|---|---|---|\n")
         for s in summary:
             f.write(f"| {s['image']} | {s['seconds']} | {s['blocks']} | "
                     f"{s['chars']} | {s['table']} | {s['formula']} | "
-                    f"{s['heading']} |\n")
+                    f"{s['heading']} | {s['layout_img']} |\n")
         f.write("\nArtifacts: " + ", ".join(files) + "\n")
     print(f"\nWrote {eval_path}", flush=True)
     print("DONE", flush=True)
