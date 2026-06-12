@@ -11,6 +11,9 @@ Images:
   - demo_page : multilingual (Chinese) newspaper page (text + figure + reading order)
   - demo_paper: research-paper page (English text + formulas + table)
   - table     : an explicit table image (table structure -> HTML/Markdown)
+  - multipage : a small multi-page PDF, used to exercise the v1.6
+                ``restructure_pages`` / ``concatenate_markdown_pages`` path
+                that the single-image demos never touch
 
 Hardened: explicit GPU device, startup device diagnostics, non-fatal image
 fetch, and a hard per-image wall-clock guard so the run can never hang silently.
@@ -32,6 +35,10 @@ IMAGES = {
     "demo_page": "https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/paddleocr_vl_demo.png",
     "demo_paper": "https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/demo_paper.png",
     "table": "https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/table_recognition.jpg",
+    # Multi-page PDF: drives PaddleOCR-VL's per-page predict + restructure_pages
+    # path (cross-page table merging, multi-level title relevel, and full
+    # Markdown concatenation) which the three single-page rasters never reach.
+    "multipage": "https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/vehicle_certificate-1.pdf",
 }
 
 PER_IMAGE_TIMEOUT = 900  # seconds; guard against a silent hang
@@ -113,6 +120,7 @@ def main():
         except Timeout:
             print(f"!! TIMEOUT after {PER_IMAGE_TIMEOUT}s on {name}", flush=True)
             summary.append({"image": name, "seconds": PER_IMAGE_TIMEOUT,
+                            "pages": 0,
                             "blocks": -1, "chars": 0, "table": False,
                             "formula": False, "heading": False})
             continue
@@ -144,7 +152,33 @@ def main():
         has_t, has_f, has_h = content_flags(md_all)
         print(f"\n[{name}] content flags: table={has_t} formula={has_f} "
               f"heading={has_h}", flush=True)
+
+        # Exercise the v1.6 multi-page restructure path: cross-page table
+        # merging + concatenation of every page's Markdown into a single doc.
+        # For single-page inputs this is effectively a no-op but still
+        # validates the wrapper plumbing; for the multi-page PDF it is the
+        # whole point of the demo.
+        full_md = ""
+        try:
+            restructured = pipeline.restructure_pages(
+                outputs, merge_tables=True, concatenate_pages=True
+            )
+            for res in restructured:
+                md = getattr(res, "markdown", None)
+                if isinstance(md, dict):
+                    md = md.get("markdown_texts") or md.get("text") or ""
+                if md:
+                    full_md += str(md)
+            full_path = os.path.join(ART, f"{name}_full.md")
+            with open(full_path, "w") as fh:
+                fh.write(full_md)
+            print(f"  wrote concatenated markdown -> {full_path} "
+                  f"({len(full_md)} chars)", flush=True)
+        except Exception as e:
+            print(f"  restructure_pages failed for {name}: {e}", flush=True)
+
         summary.append({"image": name, "seconds": round(dt, 1),
+                        "pages": len(outputs),
                         "blocks": len(outputs), "chars": len(md_all),
                         "table": has_t, "formula": has_f, "heading": has_h})
 
@@ -160,12 +194,12 @@ def main():
         f.write("# PaddleOCR-VL-1.6 minimal repro — EVAL\n\n")
         f.write("Full v1.6 pipeline (PP-DocLayoutV3 + compact 0.9B VLM) on "
                 "document images, run on a single A40 GPU.\n\n")
-        f.write("| image | seconds | blocks | md chars | table | formula | heading |\n")
-        f.write("|---|---|---|---|---|---|---|\n")
+        f.write("| image | seconds | pages | blocks | md chars | table | formula | heading |\n")
+        f.write("|---|---|---|---|---|---|---|---|\n")
         for s in summary:
-            f.write(f"| {s['image']} | {s['seconds']} | {s['blocks']} | "
-                    f"{s['chars']} | {s['table']} | {s['formula']} | "
-                    f"{s['heading']} |\n")
+            f.write(f"| {s['image']} | {s['seconds']} | {s['pages']} | "
+                    f"{s['blocks']} | {s['chars']} | {s['table']} | "
+                    f"{s['formula']} | {s['heading']} |\n")
         f.write("\nArtifacts: " + ", ".join(files) + "\n")
     print(f"\nWrote {eval_path}", flush=True)
     print("DONE", flush=True)
