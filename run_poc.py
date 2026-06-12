@@ -94,78 +94,112 @@ def main():
     device_diagnostics()
 
     from paddleocr import PaddleOCRVL
-    print("\nConstructing PaddleOCR-VL v1.6 pipeline on gpu...", flush=True)
-    t0 = time.time()
-    pipeline = PaddleOCRVL(pipeline_version="v1.6", device="gpu:0")
-    print(f"Pipeline ready in {time.time()-t0:.1f}s", flush=True)
 
     summary = []
-    for name, url in IMAGES.items():
-        img = fetch(name, url)
-        if img is None:
-            continue
-        print(f"\n=== Predicting on {name} ({img}) ===", flush=True)
-        signal.signal(signal.SIGALRM, _alarm)
-        signal.alarm(PER_IMAGE_TIMEOUT)
-        t0 = time.time()
-        try:
-            outputs = list(pipeline.predict(img))
-        except Timeout:
-            print(f"!! TIMEOUT after {PER_IMAGE_TIMEOUT}s on {name}", flush=True)
-            summary.append({"image": name, "seconds": PER_IMAGE_TIMEOUT,
-                            "blocks": -1, "chars": 0, "table": False,
-                            "formula": False, "heading": False})
-            continue
-        finally:
-            signal.alarm(0)
-        dt = time.time() - t0
-        print(f"Inference on {name}: {dt:.1f}s, {len(outputs)} result block(s)",
+    for version in ["v1.5", "v1.6"]:
+        print(f"\nConstructing PaddleOCR-VL {version} pipeline on gpu...",
               flush=True)
+        t0 = time.time()
+        pipeline = PaddleOCRVL(pipeline_version=version, device="gpu:0")
+        print(f"Pipeline {version} ready in {time.time()-t0:.1f}s", flush=True)
 
-        md_all = ""
-        for i, res in enumerate(outputs):
-            stem = f"{name}_{i}"
-            try:
-                res.save_to_markdown(save_path=ART)
-            except Exception as e:
-                print(f"  save_to_markdown failed: {e}", flush=True)
-            try:
-                res.save_to_json(save_path=ART)
-            except Exception as e:
-                print(f"  save_to_json failed: {e}", flush=True)
-            md = getattr(res, "markdown", None)
-            if isinstance(md, dict):
-                md = md.get("markdown_texts") or md.get("text") or str(md)
-            if md:
-                md_all += str(md)
-                print(f"\n----- {stem} parsed markdown (first 1800 chars) -----",
-                      flush=True)
-                print(str(md)[:1800], flush=True)
-        has_t, has_f, has_h = content_flags(md_all)
-        print(f"\n[{name}] content flags: table={has_t} formula={has_f} "
-              f"heading={has_h}", flush=True)
-        summary.append({"image": name, "seconds": round(dt, 1),
-                        "blocks": len(outputs), "chars": len(md_all),
-                        "table": has_t, "formula": has_f, "heading": has_h})
+        ver_art = os.path.join(ART, version)
+        os.makedirs(ver_art, exist_ok=True)
 
-    files = sorted(os.listdir(ART))
+        for name, url in IMAGES.items():
+            img = fetch(name, url)
+            if img is None:
+                continue
+            print(f"\n=== [{version}] Predicting on {name} ({img}) ===",
+                  flush=True)
+            signal.signal(signal.SIGALRM, _alarm)
+            signal.alarm(PER_IMAGE_TIMEOUT)
+            t0 = time.time()
+            try:
+                outputs = list(pipeline.predict(img))
+            except Timeout:
+                print(f"!! TIMEOUT after {PER_IMAGE_TIMEOUT}s on "
+                      f"{name} ({version})", flush=True)
+                summary.append({"image": name, "version": version,
+                                "seconds": PER_IMAGE_TIMEOUT, "blocks": -1,
+                                "chars": 0, "table": False, "formula": False,
+                                "heading": False})
+                continue
+            finally:
+                signal.alarm(0)
+            dt = time.time() - t0
+            print(f"Inference [{version}] on {name}: {dt:.1f}s, "
+                  f"{len(outputs)} result block(s)", flush=True)
+
+            md_all = ""
+            for i, res in enumerate(outputs):
+                stem = f"{name}_{i}"
+                try:
+                    res.save_to_markdown(save_path=ver_art)
+                except Exception as e:
+                    print(f"  save_to_markdown failed: {e}", flush=True)
+                try:
+                    res.save_to_json(save_path=ver_art)
+                except Exception as e:
+                    print(f"  save_to_json failed: {e}", flush=True)
+                md = getattr(res, "markdown", None)
+                if isinstance(md, dict):
+                    md = md.get("markdown_texts") or md.get("text") or str(md)
+                if md:
+                    md_all += str(md)
+                    print(f"\n----- [{version}] {stem} parsed markdown "
+                          f"(first 1800 chars) -----", flush=True)
+                    print(str(md)[:1800], flush=True)
+            has_t, has_f, has_h = content_flags(md_all)
+            print(f"\n[{version}][{name}] content flags: table={has_t} "
+                  f"formula={has_f} heading={has_h}", flush=True)
+            summary.append({"image": name, "version": version,
+                            "seconds": round(dt, 1), "blocks": len(outputs),
+                            "chars": len(md_all), "table": has_t,
+                            "formula": has_f, "heading": has_h})
+
+        # release pipeline before constructing next version
+        del pipeline
+        try:
+            import paddle
+            paddle.device.cuda.empty_cache()
+        except Exception:
+            pass
+
+    files = []
     print("\n=== Artifacts produced ===", flush=True)
-    for f in files:
-        p = os.path.join(ART, f)
-        if os.path.isfile(p):
-            print(f"  {f}  ({os.path.getsize(p)} bytes)", flush=True)
+    for root, _, fnames in os.walk(ART):
+        for fn in sorted(fnames):
+            p = os.path.join(root, fn)
+            rel = os.path.relpath(p, ART)
+            files.append(rel)
+            print(f"  {rel}  ({os.path.getsize(p)} bytes)", flush=True)
+
+    # Group summary by image so v1.5 and v1.6 rows sit side-by-side per doc.
+    by_image = {}
+    for s in summary:
+        by_image.setdefault(s["image"], {})[s["version"]] = s
 
     eval_path = os.path.join(ART, "EVAL.md")
     with open(eval_path, "w") as f:
-        f.write("# PaddleOCR-VL-1.6 minimal repro — EVAL\n\n")
-        f.write("Full v1.6 pipeline (PP-DocLayoutV3 + compact 0.9B VLM) on "
-                "document images, run on a single A40 GPU.\n\n")
-        f.write("| image | seconds | blocks | md chars | table | formula | heading |\n")
-        f.write("|---|---|---|---|---|---|---|\n")
-        for s in summary:
-            f.write(f"| {s['image']} | {s['seconds']} | {s['blocks']} | "
-                    f"{s['chars']} | {s['table']} | {s['formula']} | "
-                    f"{s['heading']} |\n")
+        f.write("# PaddleOCR-VL v1.5 vs v1.6 head-to-head — EVAL\n\n")
+        f.write("Full PaddleOCR-VL pipeline (PP-DocLayoutV3 + VLM recognizer) "
+                "run twice on the same document images on a single A40 GPU, "
+                "once with `pipeline_version='v1.5'` and once with "
+                "`pipeline_version='v1.6'`. This directly probes the paper's "
+                "central claim that the v1.6 compact 0.9B VLM improves on v1.5 "
+                "on the same documents.\n\n")
+        f.write("| image | version | seconds | blocks | md chars | table | "
+                "formula | heading |\n")
+        f.write("|---|---|---|---|---|---|---|---|\n")
+        for name in IMAGES.keys():
+            for version in ["v1.5", "v1.6"]:
+                s = by_image.get(name, {}).get(version)
+                if s is None:
+                    continue
+                f.write(f"| {s['image']} | {s['version']} | {s['seconds']} | "
+                        f"{s['blocks']} | {s['chars']} | {s['table']} | "
+                        f"{s['formula']} | {s['heading']} |\n")
         f.write("\nArtifacts: " + ", ".join(files) + "\n")
     print(f"\nWrote {eval_path}", flush=True)
     print("DONE", flush=True)
