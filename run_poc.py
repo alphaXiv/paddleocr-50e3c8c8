@@ -109,7 +109,12 @@ def main():
         signal.alarm(PER_IMAGE_TIMEOUT)
         t0 = time.time()
         try:
-            outputs = list(pipeline.predict(img))
+            outputs = list(pipeline.predict(
+                img,
+                max_new_tokens=1024,
+                max_pixels=2_000_000,
+                repetition_penalty=1.1,
+            ))
         except Timeout:
             print(f"!! TIMEOUT after {PER_IMAGE_TIMEOUT}s on {name}", flush=True)
             summary.append({"image": name, "seconds": PER_IMAGE_TIMEOUT,
