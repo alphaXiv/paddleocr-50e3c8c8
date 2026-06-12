@@ -2,6 +2,7 @@ Global:
   model_name: PP-OCRv5_server_rec # To use static model for inference.
   debug: false
   use_gpu: true
+  use_ema: true
   epoch_num: 75
   log_smooth_window: 20
   print_batch_step: 10
