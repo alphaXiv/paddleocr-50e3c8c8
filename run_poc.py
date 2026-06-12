@@ -86,21 +86,45 @@ def main():
     for name, url in IMAGES.items():
         img = fetch(name, url)
         print(f"\n=== Predicting on {name} ({img}) ===", flush=True)
-        signal.signal(signal.SIGALRM, _alarm)
-        signal.alarm(PER_IMAGE_TIMEOUT)
-        t0 = time.time()
-        try:
-            outputs = list(pipeline.predict(img))
-        except Timeout:
-            print(f"!! TIMEOUT after {PER_IMAGE_TIMEOUT}s on {name}", flush=True)
-            summary.append({"image": name, "seconds": PER_IMAGE_TIMEOUT,
+        # Trial 0 is a warmup that absorbs Paddle JIT/kernel compilation;
+        # trials 1 and 2 are steady-state and we report their median.
+        trial_seconds = []
+        outputs = None
+        timed_out = False
+        for trial in range(3):
+            label = "warmup" if trial == 0 else f"steady{trial}"
+            signal.signal(signal.SIGALRM, _alarm)
+            signal.alarm(PER_IMAGE_TIMEOUT)
+            t0 = time.time()
+            try:
+                outputs = list(pipeline.predict(img))
+            except Timeout:
+                print(f"!! TIMEOUT after {PER_IMAGE_TIMEOUT}s on {name} "
+                      f"trial {trial} ({label})", flush=True)
+                trial_seconds.append(float(PER_IMAGE_TIMEOUT))
+                timed_out = True
+                break
+            finally:
+                signal.alarm(0)
+            dt = time.time() - t0
+            trial_seconds.append(dt)
+            print(f"  trial {trial} ({label}) on {name}: {dt:.2f}s, "
+                  f"{len(outputs)} result block(s)", flush=True)
+
+        if timed_out:
+            summary.append({"image": name,
+                            "trials": [round(t, 2) for t in trial_seconds],
+                            "median_steady_seconds": PER_IMAGE_TIMEOUT,
                             "blocks": -1, "markdown_chars": 0})
             continue
-        finally:
-            signal.alarm(0)
-        dt = time.time() - t0
-        print(f"Inference on {name}: {dt:.1f}s, {len(outputs)} result block(s)",
-              flush=True)
+
+        steady = trial_seconds[1:]
+        # Median of trials 1 and 2 (mean of two values is the median).
+        median_steady = sum(steady) / len(steady)
+        print(f"Inference on {name}: warmup={trial_seconds[0]:.2f}s, "
+              f"steady trials={[round(t,2) for t in steady]}, "
+              f"median steady={median_steady:.2f}s, "
+              f"{len(outputs)} result block(s)", flush=True)
 
         md_chars = 0
         for i, res in enumerate(outputs):
@@ -121,7 +145,9 @@ def main():
                 print(f"\n----- {stem} parsed markdown (first 2000 chars) -----",
                       flush=True)
                 print(str(md)[:2000], flush=True)
-        summary.append({"image": name, "seconds": round(dt, 1),
+        summary.append({"image": name,
+                        "trials": [round(t, 2) for t in trial_seconds],
+                        "median_steady_seconds": round(median_steady, 2),
                         "blocks": len(outputs), "markdown_chars": md_chars})
 
     files = sorted(os.listdir(ART))
@@ -135,11 +161,21 @@ def main():
         f.write("# PaddleOCR-VL-1.6 minimal repro — EVAL\n\n")
         f.write("Full v1.6 pipeline (PP-DocLayoutV3 + 0.9B VLM) on document "
                 "images.\n\n")
-        f.write("| image | seconds | blocks | markdown chars |\n")
-        f.write("|---|---|---|---|\n")
+        f.write("Each image is run for 3 trials. Trial 0 is treated as a "
+                "warmup that absorbs one-time Paddle JIT/kernel "
+                "compilation; the headline `median steady (s)` is the "
+                "median of trials 1 and 2.\n\n")
+        f.write("| image | trial 0 warmup (s) | trial 1 (s) | trial 2 (s) | "
+                "median steady (s) | blocks | markdown chars |\n")
+        f.write("|---|---|---|---|---|---|---|\n")
         for s in summary:
-            f.write(f"| {s['image']} | {s['seconds']} | {s['blocks']} | "
-                    f"{s['markdown_chars']} |\n")
+            trials = list(s["trials"]) + [None, None, None]
+            t0v, t1v, t2v = trials[0], trials[1], trials[2]
+            def _fmt(v):
+                return "-" if v is None else f"{v}"
+            f.write(f"| {s['image']} | {_fmt(t0v)} | {_fmt(t1v)} | "
+                    f"{_fmt(t2v)} | {s['median_steady_seconds']} | "
+                    f"{s['blocks']} | {s['markdown_chars']} |\n")
         f.write("\nArtifacts: " + ", ".join(files) + "\n")
     print(f"\nWrote {eval_path}", flush=True)
     print("DONE", flush=True)
