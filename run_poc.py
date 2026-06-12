@@ -79,7 +79,12 @@ def main():
     from paddleocr import PaddleOCRVL
     print("\nConstructing PaddleOCR-VL v1.6 pipeline on gpu...", flush=True)
     t0 = time.time()
-    pipeline = PaddleOCRVL(pipeline_version="v1.6", device="gpu:0")
+    pipeline = PaddleOCRVL(
+        pipeline_version="v1.6",
+        device="gpu:0",
+        use_queues=True,
+        vl_rec_max_concurrency=4,
+    )
     print(f"Pipeline ready in {time.time()-t0:.1f}s", flush=True)
 
     summary = []
