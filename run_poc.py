@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Minimal proof-of-concept for PaddleOCR-VL-1.6 (arXiv 2606.03264).
 
-Runs the full released v1.6 pipeline (PP-DocLayoutV3 layout analysis + the
-compact 0.9B VLM recognizer) on a document image and writes the structured
-Markdown/JSON parse to .openresearch/artifacts/. Illustrates the paper's core
-claim: a 0.9B document VLM produces high-fidelity structured parses of text,
-tables and formulas.
+Runs both the released v1.5 and v1.6 pipelines (PP-DocLayoutV3 layout
+analysis + the compact ~0.9B VLM recognizer) on the same document image(s)
+and writes the structured Markdown/JSON parses to
+.openresearch/artifacts/<version>/. EVAL.md contains one row per
+(image, version) pair so v1.6's claimed improvement over v1.5 can actually
+be A/B'd from the same harness instead of running v1.6 in isolation.
 
 Hardened vs the first attempt: explicit GPU device, startup device
 diagnostics, and a hard per-image wall-clock guard so the run can never hang
@@ -77,54 +78,72 @@ def main():
     device_diagnostics()
 
     from paddleocr import PaddleOCRVL
-    print("\nConstructing PaddleOCR-VL v1.6 pipeline on gpu...", flush=True)
-    t0 = time.time()
-    pipeline = PaddleOCRVL(pipeline_version="v1.6", device="gpu:0")
-    print(f"Pipeline ready in {time.time()-t0:.1f}s", flush=True)
+    pipelines = []
+    for ver in ("v1.5", "v1.6"):
+        print(f"\nConstructing PaddleOCR-VL {ver} pipeline on gpu...",
+              flush=True)
+        t0 = time.time()
+        p = PaddleOCRVL(pipeline_version=ver, device="gpu:0")
+        print(f"Pipeline {ver} ready in {time.time()-t0:.1f}s", flush=True)
+        pipelines.append((ver, p))
 
     summary = []
     for name, url in IMAGES.items():
         img = fetch(name, url)
-        print(f"\n=== Predicting on {name} ({img}) ===", flush=True)
-        signal.signal(signal.SIGALRM, _alarm)
-        signal.alarm(PER_IMAGE_TIMEOUT)
-        t0 = time.time()
-        try:
-            outputs = list(pipeline.predict(img))
-        except Timeout:
-            print(f"!! TIMEOUT after {PER_IMAGE_TIMEOUT}s on {name}", flush=True)
-            summary.append({"image": name, "seconds": PER_IMAGE_TIMEOUT,
-                            "blocks": -1, "markdown_chars": 0})
-            continue
-        finally:
-            signal.alarm(0)
-        dt = time.time() - t0
-        print(f"Inference on {name}: {dt:.1f}s, {len(outputs)} result block(s)",
-              flush=True)
-
-        md_chars = 0
-        for i, res in enumerate(outputs):
-            stem = f"{name}_{i}"
+        for ver, pipeline in pipelines:
+            print(f"\n=== Predicting on {name} with {ver} ({img}) ===",
+                  flush=True)
+            signal.signal(signal.SIGALRM, _alarm)
+            signal.alarm(PER_IMAGE_TIMEOUT)
+            t0 = time.time()
             try:
-                res.save_to_markdown(save_path=ART)
-            except Exception as e:
-                print(f"  save_to_markdown failed: {e}", flush=True)
-            try:
-                res.save_to_json(save_path=ART)
-            except Exception as e:
-                print(f"  save_to_json failed: {e}", flush=True)
-            md = getattr(res, "markdown", None)
-            if isinstance(md, dict):
-                md = md.get("markdown_texts") or md.get("text") or str(md)
-            if md:
-                md_chars += len(str(md))
-                print(f"\n----- {stem} parsed markdown (first 2000 chars) -----",
-                      flush=True)
-                print(str(md)[:2000], flush=True)
-        summary.append({"image": name, "seconds": round(dt, 1),
-                        "blocks": len(outputs), "markdown_chars": md_chars})
+                outputs = list(pipeline.predict(img))
+            except Timeout:
+                print(f"!! TIMEOUT after {PER_IMAGE_TIMEOUT}s on {name} "
+                      f"({ver})", flush=True)
+                summary.append({"image": name, "version": ver,
+                                "seconds": PER_IMAGE_TIMEOUT,
+                                "blocks": -1, "markdown_chars": 0})
+                continue
+            finally:
+                signal.alarm(0)
+            dt = time.time() - t0
+            print(f"Inference on {name} ({ver}): {dt:.1f}s, "
+                  f"{len(outputs)} result block(s)", flush=True)
 
-    files = sorted(os.listdir(ART))
+            ver_tag = ver.replace(".", "_")
+            ver_dir = os.path.join(ART, ver_tag)
+            os.makedirs(ver_dir, exist_ok=True)
+            md_chars = 0
+            for i, res in enumerate(outputs):
+                stem = f"{name}_{ver_tag}_{i}"
+                try:
+                    res.save_to_markdown(save_path=ver_dir)
+                except Exception as e:
+                    print(f"  save_to_markdown failed: {e}", flush=True)
+                try:
+                    res.save_to_json(save_path=ver_dir)
+                except Exception as e:
+                    print(f"  save_to_json failed: {e}", flush=True)
+                md = getattr(res, "markdown", None)
+                if isinstance(md, dict):
+                    md = md.get("markdown_texts") or md.get("text") or str(md)
+                if md:
+                    md_chars += len(str(md))
+                    print(f"\n----- {stem} parsed markdown "
+                          f"(first 2000 chars) -----", flush=True)
+                    print(str(md)[:2000], flush=True)
+            summary.append({"image": name, "version": ver,
+                            "seconds": round(dt, 1),
+                            "blocks": len(outputs),
+                            "markdown_chars": md_chars})
+
+    files = []
+    for root, _, fnames in os.walk(ART):
+        for fn in fnames:
+            full = os.path.join(root, fn)
+            files.append(os.path.relpath(full, ART))
+    files.sort()
     print("\n=== Artifacts produced ===", flush=True)
     for f in files:
         p = os.path.join(ART, f)
@@ -132,14 +151,15 @@ def main():
 
     eval_path = os.path.join(ART, "EVAL.md")
     with open(eval_path, "w") as f:
-        f.write("# PaddleOCR-VL-1.6 minimal repro — EVAL\n\n")
-        f.write("Full v1.6 pipeline (PP-DocLayoutV3 + 0.9B VLM) on document "
-                "images.\n\n")
-        f.write("| image | seconds | blocks | markdown chars |\n")
-        f.write("|---|---|---|---|\n")
+        f.write("# PaddleOCR-VL v1.5 vs v1.6 minimal repro — EVAL\n\n")
+        f.write("Same images run through both the v1.5 and v1.6 pipelines "
+                "(PP-DocLayoutV3 + VLM) so v1.6's claimed improvement over "
+                "v1.5 can be A/B'd directly.\n\n")
+        f.write("| image | version | seconds | blocks | markdown chars |\n")
+        f.write("|---|---|---|---|---|\n")
         for s in summary:
-            f.write(f"| {s['image']} | {s['seconds']} | {s['blocks']} | "
-                    f"{s['markdown_chars']} |\n")
+            f.write(f"| {s['image']} | {s['version']} | {s['seconds']} | "
+                    f"{s['blocks']} | {s['markdown_chars']} |\n")
         f.write("\nArtifacts: " + ", ".join(files) + "\n")
     print(f"\nWrote {eval_path}", flush=True)
     print("DONE", flush=True)
