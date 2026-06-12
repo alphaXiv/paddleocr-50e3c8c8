@@ -7,6 +7,10 @@ structured Markdown/JSON parse to .openresearch/artifacts/. Illustrates the
 paper's core claim: a 0.9B document VLM produces high-fidelity structured
 parses of text, tables and formulas.
 
+For contrast, also runs the legacy non-VLM `PPStructureV3` document pipeline
+on the same images and appends baseline (seconds/chars/table/formula)
+columns to the EVAL.md table.
+
 Images:
   - demo_page : multilingual (Chinese) newspaper page (text + figure + reading order)
   - demo_paper: research-paper page (English text + formulas + table)
@@ -148,6 +152,64 @@ def main():
                         "blocks": len(outputs), "chars": len(md_all),
                         "table": has_t, "formula": has_f, "heading": has_h})
 
+    # --- PP-StructureV3 baseline (legacy non-VLM document pipeline) ---
+    from paddleocr import PPStructureV3
+    print("\nConstructing PP-StructureV3 baseline pipeline on gpu...", flush=True)
+    t0 = time.time()
+    baseline_pipeline = PPStructureV3(device="gpu:0")
+    print(f"Baseline pipeline ready in {time.time()-t0:.1f}s", flush=True)
+
+    baseline = {}
+    for name, url in IMAGES.items():
+        img = fetch(name, url)
+        if img is None:
+            continue
+        print(f"\n=== [baseline PP-StructureV3] Predicting on {name} ({img}) ===",
+              flush=True)
+        signal.signal(signal.SIGALRM, _alarm)
+        signal.alarm(PER_IMAGE_TIMEOUT)
+        t0 = time.time()
+        try:
+            outputs = list(baseline_pipeline.predict(img))
+        except Timeout:
+            print(f"!! TIMEOUT after {PER_IMAGE_TIMEOUT}s on {name} (baseline)",
+                  flush=True)
+            baseline[name] = {"seconds": PER_IMAGE_TIMEOUT, "chars": 0,
+                              "table": False, "formula": False}
+            continue
+        except Exception as e:
+            print(f"!! baseline predict failed on {name}: {e}", flush=True)
+            baseline[name] = {"seconds": round(time.time() - t0, 1),
+                              "chars": 0, "table": False, "formula": False}
+            continue
+        finally:
+            signal.alarm(0)
+        dt = time.time() - t0
+        print(f"Baseline inference on {name}: {dt:.1f}s, {len(outputs)} "
+              f"result block(s)", flush=True)
+
+        md_all = ""
+        for i, res in enumerate(outputs):
+            stem = f"baseline_{name}_{i}"
+            try:
+                res.save_to_markdown(save_path=os.path.join(ART, stem))
+            except Exception as e:
+                print(f"  [baseline] save_to_markdown failed: {e}", flush=True)
+            try:
+                res.save_to_json(save_path=os.path.join(ART, stem))
+            except Exception as e:
+                print(f"  [baseline] save_to_json failed: {e}", flush=True)
+            md = getattr(res, "markdown", None)
+            if isinstance(md, dict):
+                md = md.get("markdown_texts") or md.get("text") or str(md)
+            if md:
+                md_all += str(md)
+        has_t, has_f, _ = content_flags(md_all)
+        print(f"[baseline {name}] content flags: table={has_t} "
+              f"formula={has_f}", flush=True)
+        baseline[name] = {"seconds": round(dt, 1), "chars": len(md_all),
+                          "table": has_t, "formula": has_f}
+
     files = sorted(os.listdir(ART))
     print("\n=== Artifacts produced ===", flush=True)
     for f in files:
@@ -159,13 +221,20 @@ def main():
     with open(eval_path, "w") as f:
         f.write("# PaddleOCR-VL-1.6 minimal repro — EVAL\n\n")
         f.write("Full v1.6 pipeline (PP-DocLayoutV3 + compact 0.9B VLM) on "
-                "document images, run on a single A40 GPU.\n\n")
-        f.write("| image | seconds | blocks | md chars | table | formula | heading |\n")
-        f.write("|---|---|---|---|---|---|---|\n")
+                "document images, run on a single A40 GPU. The trailing "
+                "`base_*` columns are the legacy non-VLM `PPStructureV3` "
+                "baseline run on the same images for direct contrast.\n\n")
+        f.write("| image | seconds | blocks | md chars | table | formula | "
+                "heading | base_seconds | base_chars | base_table | "
+                "base_formula |\n")
+        f.write("|---|---|---|---|---|---|---|---|---|---|---|\n")
         for s in summary:
+            b = baseline.get(s["image"], {"seconds": "-", "chars": "-",
+                                          "table": "-", "formula": "-"})
             f.write(f"| {s['image']} | {s['seconds']} | {s['blocks']} | "
                     f"{s['chars']} | {s['table']} | {s['formula']} | "
-                    f"{s['heading']} |\n")
+                    f"{s['heading']} | {b['seconds']} | {b['chars']} | "
+                    f"{b['table']} | {b['formula']} |\n")
         f.write("\nArtifacts: " + ", ".join(files) + "\n")
     print(f"\nWrote {eval_path}", flush=True)
     print("DONE", flush=True)
